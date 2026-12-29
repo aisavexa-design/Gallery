@@ -1,0 +1,14 @@
+name: Make Key
+on: workflow_dispatch
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    steps:
+      - run: >
+          keytool -genkeypair -keystore my.keystore -storepass gallery123
+          -keypass gallery123 -alias gallery -keyalg RSA -keysize 2048
+          -validity 10000 -dname "CN=Me"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: key
+          path: my.keystore
