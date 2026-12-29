@@ -2,6 +2,7 @@ package com.me.gallery
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.provider.MediaStore
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,6 +45,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
     val strip = rememberLazyListState()
     var bars by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf<Uri?>(null) }
     val current = media[pager.currentPage.coerceIn(0, media.lastIndex)]
     val trash = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -109,11 +111,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                     translationX = offset.x; translationY = offset.y
                 })
                 if (m.video) Btn(Icons.Default.PlayArrow, Modifier.align(Alignment.Center)) {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW)
-                            .setDataAndType(m.uri, "video/*")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                    }
+                    playing = m.uri
                 }
             }
         }
@@ -183,6 +181,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                     "  |  ${current.w} x ${current.h}")
             }
         }
+        playing?.let { VideoDialog(it) { playing = null } }
     }
 }
 
