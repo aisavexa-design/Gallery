@@ -119,9 +119,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
                 Btn(Icons.AutoMirrored.Filled.ArrowBack, onClick = close)
-                Button({
-                    Toast.makeText(context, "Auto Edit Phase 2 mein", Toast.LENGTH_SHORT).show()
-                }) { Text("✨ Auto Edit") }
+                                AutoEditButton(current)
             }
         }
 
