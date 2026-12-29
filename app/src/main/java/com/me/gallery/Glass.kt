@@ -44,8 +44,10 @@ fun EdgeFade(haze: HazeState, top: Boolean, modifier: Modifier) {
         .background(shade))
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BottomBar(haze: HazeState, tab: Int, modifier: Modifier, onTab: (Int) -> Unit) {
+    var vault by remember { mutableStateOf(false) }
     val items = listOf(
         Icons.Outlined.Image to "Pictures",
         Icons.Outlined.PhotoAlbum to "Albums",
@@ -58,7 +60,10 @@ fun BottomBar(haze: HazeState, tab: Int, modifier: Modifier, onTab: (Int) -> Uni
             .clip(CircleShape).background(Color(0x26FFFFFF)))
         Row {
             items.forEachIndexed { i, (icon, name) ->
-                Column(Modifier.size(76.dp, 52.dp).bounce { onTab(i) },
+                val press = if (i == 3) Modifier.clip(CircleShape).combinedClickable(
+                    onClick = { onTab(i) }, onLongClick = { vault = true })
+                else Modifier.bounce { onTab(i) }
+                Column(Modifier.size(76.dp, 52.dp).then(press),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
                     Icon(icon, name, Modifier.size(22.dp), tint = Color.White)
@@ -68,4 +73,5 @@ fun BottomBar(haze: HazeState, tab: Int, modifier: Modifier, onTab: (Int) -> Uni
             }
         }
     }
+    if (vault) PrivateDialog { vault = false }
 }
