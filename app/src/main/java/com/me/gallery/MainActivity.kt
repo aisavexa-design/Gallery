@@ -106,5 +106,8 @@ fun App() {
             Viewer(media, index, onChanged = { tick++ }) { show = false }
         }
         BackHandler(show) { show = false }
+        editing?.let { item ->
+            EditScreen(item) { saved -> editing = null; if (saved) tick++ }
+        }
     }
 }
