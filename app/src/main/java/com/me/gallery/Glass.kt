@@ -15,32 +15,33 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.unit.*
 import dev.chrisbanes.haze.*
 
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.liquid(haze: HazeState, shape: Shape = CircleShape): Modifier =
     clip(shape)
-        .hazeEffect(haze, HazeStyle(
-            backgroundColor = Color.Black,
-            tint = HazeTint(Color(0x33808088)),
-            blurRadius = 24.dp,
-            noiseFactor = 0.03f))
-        .background(Brush.verticalGradient(
-            listOf(Color(0x33FFFFFF), Color.Transparent, Color(0x14FFFFFF))))
-        .border(1.dp, Brush.linearGradient(
-            listOf(Color(0x99FFFFFF), Color(0x14FFFFFF), Color(0x55FFFFFF))), shape)
+        .background(Color(0xF21C1C1E))
+        .border(1.dp, Color(0x2EFFFFFF), shape)
 
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun EdgeFade(haze: HazeState, top: Boolean, modifier: Modifier) {
-    val colors = listOf(Color(0xCC000000), Color.Transparent)
-    Box(modifier.fillMaxWidth().height(if (top) 110.dp else 120.dp)
+    val shade = remember(top) {
+        val c = listOf(Color(0xCC000000), Color.Transparent)
+        Brush.verticalGradient(if (top) c else c.reversed())
+    }
+    val fadeMask = remember(top) {
+        val c = listOf(Color.Black, Color.Black, Color.Transparent)
+        Brush.verticalGradient(if (top) c else c.reversed())
+    }
+    Box(modifier.fillMaxWidth().height(if (top) 90.dp else 96.dp)
         .hazeEffect(haze, HazeStyle(
             backgroundColor = Color.Black,
             tint = HazeTint(Color.Transparent),
-            blurRadius = 18.dp,
+            blurRadius = 12.dp,
             noiseFactor = 0f)) {
-            progressive = HazeProgressive.verticalGradient(
-                startIntensity = if (top) 1f else 0f,
-                endIntensity = if (top) 0f else 1f)
+            inputScale = HazeInputScale.Fixed(0.33f)
+            mask = fadeMask
         }
-        .background(Brush.verticalGradient(if (top) colors else colors.reversed())))
+        .background(shade))
 }
 
 @Composable
@@ -54,7 +55,7 @@ fun BottomBar(haze: HazeState, tab: Int, modifier: Modifier, onTab: (Int) -> Uni
         spring(dampingRatio = 0.65f, stiffness = 300f), label = "tab")
     Box(modifier.liquid(haze).padding(4.dp)) {
         Box(Modifier.offset(x = x).size(76.dp, 52.dp)
-            .clip(CircleShape).background(Color(0x33FFFFFF)))
+            .clip(CircleShape).background(Color(0x26FFFFFF)))
         Row {
             items.forEachIndexed { i, (icon, name) ->
                 Column(Modifier.size(76.dp, 52.dp).bounce { onTab(i) },
