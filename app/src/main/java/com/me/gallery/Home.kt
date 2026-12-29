@@ -1,11 +1,20 @@
 package com.me.gallery
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import android.text.format.DateUtils
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -14,7 +23,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import coil.compose.AsyncImage
@@ -30,21 +39,35 @@ fun label(time: Long, cols: Int): String {
     return SimpleDateFormat(f, Locale.getDefault()).format(Date(time))
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Home(media: List<Media>, open: (Int) -> Unit) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val levels = listOf(4, 7, 12, 24)
     var level by remember { mutableIntStateOf(0) }
     var tab by remember { mutableIntStateOf(0) }
+    var album by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf(emptySet<Uri>()) }
     val cols = levels[level]
     val state = rememberLazyGridState()
-    val haptic = LocalHapticFeedback.current
-    val rows = remember(media, cols) {
-        media.groupBy { label(it.date, cols) }
-            .flatMap { (k, v) -> listOf<Any>(k) + v }
+    val albums = remember(media) { media.groupBy { it.path } }
+    val shown = if (tab == 1) albums[album].orEmpty() else media
+    val rows = remember(shown, cols) {
+        shown.groupBy { label(it.date, cols) }.flatMap { (k, v) -> listOf<Any>(k) + v }
+    }
+    val trash = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { if (it.resultCode == Activity.RESULT_OK) selected = emptySet() }
+
+    fun toggle(u: Uri) { selected = if (u in selected) selected - u else selected + u }
+
+    BackHandler(selected.isNotEmpty() || album != null) {
+        if (selected.isNotEmpty()) selected = emptySet() else album = null
     }
 
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
-        if (tab == 0) LazyVerticalGrid(
+        if (tab == 0 || (tab == 1 && album != null)) LazyVerticalGrid(
             GridCells.Fixed(cols), state = state,
             contentPadding = PaddingValues(bottom = 110.dp),
             horizontalArrangement = Arrangement.spacedBy(1.dp),
@@ -70,8 +93,8 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
             }
         ) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "title") {
-                Text("Pictures", fontSize = 34.sp, textAlign = TextAlign.Center,
-                    color = Color.White,
+                Text(if (tab == 0) "Pictures" else album?.trimEnd('/')?.substringAfterLast('/') ?: "",
+                    fontSize = 34.sp, color = Color.White, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().graphicsLayer {
                         alpha = if (state.firstVisibleItemIndex > 0) 0f
                         else (1f - state.firstVisibleItemScrollOffset / 300f).coerceIn(0f, 1f)
@@ -81,30 +104,90 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
                 key = { if (it is Media) it.id else it },
                 span = { GridItemSpan(if (it is Media) 1 else maxLineSpan) }
             ) { row ->
-                if (row is Media) Box(
-                    Modifier.animateItem().aspectRatio(1f).clickable {
-                        open(media.indexOf(row))
+                if (row is Media) {
+                    val on = row.uri in selected
+                    val s by animateFloatAsState(if (on) 0.85f else 1f, label = "sel")
+                    Box(Modifier.animateItem().aspectRatio(1f).combinedClickable(
+                        onClick = {
+                            if (selected.isEmpty()) open(media.indexOf(row))
+                            else toggle(row.uri)
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            toggle(row.uri)
+                        })
+                    ) {
+                        AsyncImage(row.uri, null, Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = s; scaleY = s
+                        }, contentScale = ContentScale.Crop)
+                        if (row.video && cols < 12) Text("▶", color = Color.White,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(4.dp))
+                        if (on) Text("✓", color = Color.White,
+                            modifier = Modifier.clip(CircleShape)
+                                .background(Color(0xFF3B82F6)).padding(horizontal = 4.dp))
                     }
-                ) {
-                    AsyncImage(row.uri, null, Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop)
-                    if (row.video && cols < 12) Text("▶", color = Color.White,
-                        modifier = Modifier.align(Alignment.BottomStart).padding(4.dp))
                 } else Text(row as String, color = Color.White, fontSize = 18.sp,
                     modifier = Modifier.animateItem().padding(14.dp))
             }
-        } else Text("Ye tab agle phase mein", color = Color.Gray,
+        } else if (tab == 1) LazyVerticalGrid(
+            GridCells.Fixed(3),
+            contentPadding = PaddingValues(12.dp, 60.dp, 12.dp, 110.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(albums.keys.toList(), key = { it }) { path ->
+                val list = albums.getValue(path)
+                Column(Modifier.clickable { album = path }) {
+                    AsyncImage(list.first().uri, null,
+                        Modifier.aspectRatio(0.8f).clip(RoundedCornerShape(20.dp)),
+                        contentScale = ContentScale.Crop)
+                    Text(path.trimEnd('/').substringAfterLast('/'),
+                        color = Color.White, maxLines = 1)
+                    Text("${list.size}", color = Color.Gray)
+                }
+            }
+        } else Text("Ye tab agle hisse mein", color = Color.Gray,
             modifier = Modifier.align(Alignment.Center))
+
+        if (selected.isNotEmpty()) Row(
+            Modifier.fillMaxWidth().background(Color.Black).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton({ selected = emptySet() }) { Text("Cancel") }
+            Text("${selected.size} selected", color = Color.White,
+                modifier = Modifier.weight(1f))
+            TextButton({ selected = shown.map { it.uri }.toSet() }) { Text("All") }
+        }
 
         Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
             .padding(12.dp).clip(CircleShape).background(glass)
             .border(1.dp, Color(0x33FFFFFF), CircleShape).padding(4.dp)
         ) {
-            listOf("Pictures", "Albums", "Collections", "Menu").forEachIndexed { i, t ->
-                Text(t, color = Color.White, fontSize = 13.sp,
-                    modifier = Modifier.clip(CircleShape)
-                        .background(if (i == tab) Color(0x33FFFFFF) else Color.Transparent)
-                        .clickable { tab = i }.padding(horizontal = 12.dp, vertical = 14.dp))
+            if (selected.isEmpty())
+                listOf("Pictures", "Albums", "Collections", "Menu").forEachIndexed { i, t ->
+                    Text(t, color = Color.White, fontSize = 13.sp,
+                        modifier = Modifier.clip(CircleShape)
+                            .background(if (i == tab) Color(0x33FFFFFF) else Color.Transparent)
+                            .clickable { tab = i; album = null }
+                            .padding(horizontal = 12.dp, vertical = 14.dp))
+                }
+            else {
+                TextButton({
+                    runCatching {
+                        context.startActivity(Intent.createChooser(
+                            Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+                                .putParcelableArrayListExtra(
+                                    Intent.EXTRA_STREAM, ArrayList(selected))
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share"))
+                    }
+                }) { Text("Share") }
+                TextButton({
+                    runCatching {
+                        val req = MediaStore.createTrashRequest(
+                            context.contentResolver, selected.toList(), true)
+                        trash.launch(IntentSenderRequest.Builder(req.intentSender).build())
+                    }
+                }) { Text("Delete") }
             }
         }
     }
