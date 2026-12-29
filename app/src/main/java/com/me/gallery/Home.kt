@@ -22,11 +22,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.*
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
-import coil.compose.AsyncImage
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -39,7 +37,7 @@ fun label(time: Long, cols: Int): String {
     return SimpleDateFormat(f, Locale.getDefault()).format(Date(time))
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun Home(media: List<Media>, open: (Int) -> Unit) {
     val context = LocalContext.current
@@ -48,11 +46,23 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
     var level by remember { mutableIntStateOf(0) }
     var tab by remember { mutableIntStateOf(0) }
     var album by remember { mutableStateOf<String?>(null) }
+    var filter by remember { mutableStateOf("Videos") }
+    var menu by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<Uri>()) }
     val cols = levels[level]
+    val px = if (cols == 4) 256 else if (cols == 7) 160 else 96
     val state = rememberLazyGridState()
     val albums = remember(media) { media.groupBy { it.path } }
-    val shown = if (tab == 1) albums[album].orEmpty() else media
+    val favs = Favs.ids
+    val shown = remember(media, tab, album, filter, favs) {
+        when (tab) {
+            1 -> albums[album].orEmpty()
+            3 -> media.filter {
+                if (filter == "Videos") it.video else it.id.toString() in favs
+            }
+            else -> media
+        }
+    }
     val rows = remember(shown, cols) {
         shown.groupBy { label(it.date, cols) }.flatMap { (k, v) -> listOf<Any>(k) + v }
     }
@@ -60,14 +70,17 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
         ActivityResultContracts.StartIntentSenderForResult()
     ) { if (it.resultCode == Activity.RESULT_OK) selected = emptySet() }
 
+    LaunchedEffect(Unit) { Favs.load(context) }
     fun toggle(u: Uri) { selected = if (u in selected) selected - u else selected + u }
 
-    BackHandler(selected.isNotEmpty() || album != null) {
-        if (selected.isNotEmpty()) selected = emptySet() else album = null
+    BackHandler(selected.isNotEmpty() || album != null || tab != 0) {
+        if (selected.isNotEmpty()) selected = emptySet()
+        else if (album != null) album = null
+        else tab = 0
     }
 
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
-        if (tab == 0 || (tab == 1 && album != null)) LazyVerticalGrid(
+        if (tab == 0 || tab == 3 || (tab == 1 && album != null)) LazyVerticalGrid(
             GridCells.Fixed(cols), state = state,
             contentPadding = PaddingValues(bottom = 110.dp),
             horizontalArrangement = Arrangement.spacedBy(1.dp),
@@ -93,8 +106,13 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
             }
         ) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "title") {
-                Text(if (tab == 0) "Pictures" else album?.trimEnd('/')?.substringAfterLast('/') ?: "",
-                    fontSize = 34.sp, color = Color.White, textAlign = TextAlign.Center,
+                val title = when (tab) {
+                    1 -> album?.trimEnd('/')?.substringAfterLast('/') ?: ""
+                    3 -> filter
+                    else -> "Pictures"
+                }
+                Text(title, fontSize = 34.sp, color = Color.White,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().graphicsLayer {
                         alpha = if (state.firstVisibleItemIndex > 0) 0f
                         else (1f - state.firstVisibleItemScrollOffset / 300f).coerceIn(0f, 1f)
@@ -102,12 +120,13 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
             }
             items(rows,
                 key = { if (it is Media) it.id else it },
+                contentType = { it is Media },
                 span = { GridItemSpan(if (it is Media) 1 else maxLineSpan) }
             ) { row ->
                 if (row is Media) {
                     val on = row.uri in selected
                     val s by animateFloatAsState(if (on) 0.85f else 1f, label = "sel")
-                    Box(Modifier.animateItem().aspectRatio(1f).combinedClickable(
+                    Box(Modifier.aspectRatio(1f).combinedClickable(
                         onClick = {
                             if (selected.isEmpty()) open(media.indexOf(row))
                             else toggle(row.uri)
@@ -117,9 +136,9 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
                             toggle(row.uri)
                         })
                     ) {
-                        AsyncImage(row.uri, null, Modifier.fillMaxSize().graphicsLayer {
+                        Thumb(row, px, Modifier.fillMaxSize().graphicsLayer {
                             scaleX = s; scaleY = s
-                        }, contentScale = ContentScale.Crop)
+                        })
                         if (row.video && cols < 12) Text("▶", color = Color.White,
                             modifier = Modifier.align(Alignment.BottomStart).padding(4.dp))
                         if (on) Text("✓", color = Color.White,
@@ -127,7 +146,7 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
                                 .background(Color(0xFF3B82F6)).padding(horizontal = 4.dp))
                     }
                 } else Text(row as String, color = Color.White, fontSize = 18.sp,
-                    modifier = Modifier.animateItem().padding(14.dp))
+                    modifier = Modifier.padding(14.dp))
             }
         } else if (tab == 1) LazyVerticalGrid(
             GridCells.Fixed(3),
@@ -138,15 +157,14 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
             items(albums.keys.toList(), key = { it }) { path ->
                 val list = albums.getValue(path)
                 Column(Modifier.clickable { album = path }) {
-                    AsyncImage(list.first().uri, null,
-                        Modifier.aspectRatio(0.8f).clip(RoundedCornerShape(20.dp)),
-                        contentScale = ContentScale.Crop)
+                    Thumb(list.first(), 320,
+                        Modifier.aspectRatio(0.8f).clip(RoundedCornerShape(20.dp)))
                     Text(path.trimEnd('/').substringAfterLast('/'),
                         color = Color.White, maxLines = 1)
                     Text("${list.size}", color = Color.Gray)
                 }
             }
-        } else Text("Ye tab agle hisse mein", color = Color.Gray,
+        } else Text("Collections agle hisse mein", color = Color.Gray,
             modifier = Modifier.align(Alignment.Center))
 
         if (selected.isNotEmpty()) Row(
@@ -168,7 +186,9 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
                     Text(t, color = Color.White, fontSize = 13.sp,
                         modifier = Modifier.clip(CircleShape)
                             .background(if (i == tab) Color(0x33FFFFFF) else Color.Transparent)
-                            .clickable { tab = i; album = null }
+                            .clickable {
+                                if (i == 3) menu = true else { tab = i; album = null }
+                            }
                             .padding(horizontal = 12.dp, vertical = 14.dp))
                 }
             else {
@@ -188,6 +208,15 @@ fun Home(media: List<Media>, open: (Int) -> Unit) {
                         trash.launch(IntentSenderRequest.Builder(req.intentSender).build())
                     }
                 }) { Text("Delete") }
+            }
+        }
+
+        if (menu) ModalBottomSheet({ menu = false }) {
+            Row(Modifier.fillMaxWidth().padding(24.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly) {
+                listOf("Videos", "Favourites").forEach {
+                    FilledTonalButton({ filter = it; tab = 3; menu = false }) { Text(it) }
+                }
             }
         }
     }
