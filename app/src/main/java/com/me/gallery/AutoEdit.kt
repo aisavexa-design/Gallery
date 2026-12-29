@@ -4,194 +4,322 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.*
 import android.net.Uri
+import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color as C
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.unit.*
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
-import java.nio.FloatBuffer
-import kotlinx.coroutines.*
 import kotlin.math.*
+import kotlinx.coroutines.*
 
-class Prep(val before: Bitmap, val after: Bitmap, val mask: FloatBuffer?)
+var editing by mutableStateOf<Media?>(null)
 
 @Composable
 fun AutoEditButton(m: Media) {
-    var open by remember { mutableStateOf(false) }
-    if (!m.video) Button({ open = true }) { Text("✨ Auto Edit") }
-    if (open) Dialog({ open = false },
-        DialogProperties(usePlatformDefaultWidth = false)) {
-        EditScreen(m) { open = false }
-    }
+    if (!m.video) Button({ editing = m }) { Text("✨ Auto Edit") }
 }
 
-@Composable
-fun EditScreen(m: Media, close: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var prep by remember { mutableStateOf<Prep?>(null) }
-    var result by remember { mutableStateOf<Bitmap?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    var strength by remember { mutableFloatStateOf(0.5f) }
-    var applied by remember { mutableFloatStateOf(0.5f) }
-    var before by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
+class Model(
+    val preview: Bitmap, val w: Int, val h: Int,
+    val a: FloatArray, val b: FloatArray, val raw: IntArray,
+    val focus: Float, val lo: Float, val hi: Float
+)
 
-    LaunchedEffect(m.uri) {
-        prep = withContext(Dispatchers.Default) {
-            runCatching { prepare(context, m.uri) }.getOrNull()
-        }
-        failed = prep == null
-    }
-    LaunchedEffect(prep, applied) {
-        val p = prep ?: return@LaunchedEffect
-        result = null
-        result = withContext(Dispatchers.Default) { compose(p, applied) }
-    }
+private fun lum(p: Int) =
+    (Color.red(p) * 0.299f + Color.green(p) * 0.587f + Color.blue(p) * 0.114f) / 255f
 
-    Column(Modifier.fillMaxSize().background(C.Black).systemBarsPadding().padding(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val shown = if (before) prep?.before else result
-            if (shown != null) Image(shown.asImageBitmap(), null, Modifier.fillMaxSize())
-            else if (failed) Text("Photo edit nahi ho payi", color = C.White)
-            else CircularProgressIndicator()
-        }
-        if (prep != null && prep?.mask == null) Text(
-            "AI model abhi ready nahi, sirf light/colour adjust hua. " +
-            "Internet on karke thodi der baad try karo.", color = C.Yellow)
-        if (prep?.mask != null) {
-            Text("Background blur", color = C.White)
-            Slider(strength, { strength = it }, onValueChangeFinished = { applied = strength })
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(close) { Text("Cancel") }
-            OutlinedButton({ before = !before }) { Text(if (before) "After" else "Before") }
-            Button({
-                val b = result ?: return@Button
-                saving = true
-                scope.launch {
-                    val ok = withContext(Dispatchers.IO) { save(context, b) }
-                    Toast.makeText(context,
-                        if (ok) "Pictures/AutoEdit mein save hui" else "Save fail hua",
-                        Toast.LENGTH_SHORT).show()
-                    saving = false
-                    if (ok) close()
-                }
-            }, enabled = result != null && !saving) { Text("Save copy") }
-        }
-    }
+private fun smooth(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return t * t * (3 - 2 * t)
 }
 
-fun prepare(c: Context, uri: Uri): Prep {
-    val raw = ImageDecoder.decodeBitmap(
+private fun box(src: FloatArray, w: Int, h: Int, r: Int): FloatArray {
+    val tmp = FloatArray(w * h)
+    val out = FloatArray(w * h)
+    for (y in 0 until h) {
+        var s = 0f
+        for (i in -r..r) s += src[y * w + i.coerceIn(0, w - 1)]
+        for (x in 0 until w) {
+            tmp[y * w + x] = s / (2 * r + 1)
+            s += src[y * w + min(x + r + 1, w - 1)] - src[y * w + max(x - r, 0)]
+        }
+    }
+    for (x in 0 until w) {
+        var s = 0f
+        for (i in -r..r) s += tmp[i.coerceIn(0, h - 1) * w + x]
+        for (y in 0 until h) {
+            out[y * w + x] = s / (2 * r + 1)
+            s += tmp[min(y + r + 1, h - 1) * w + x] - tmp[max(y - r, 0) * w + x]
+        }
+    }
+    return out
+}
+
+private fun sample(v: FloatArray, w: Int, h: Int, x: Float, y: Float): Float {
+    val fx = (x * (w - 1)).coerceIn(0f, w - 1f)
+    val fy = (y * (h - 1)).coerceIn(0f, h - 1f)
+    val x0 = fx.toInt(); val y0 = fy.toInt()
+    val x1 = min(x0 + 1, w - 1); val y1 = min(y0 + 1, h - 1)
+    val dx = fx - x0
+    val top = v[y0 * w + x0] * (1 - dx) + v[y0 * w + x1] * dx
+    val bot = v[y1 * w + x0] * (1 - dx) + v[y1 * w + x1] * dx
+    return top + (bot - top) * (fy - y0)
+}
+
+fun decode(c: Context, uri: Uri, maxPixels: Int): Bitmap {
+    val bmp = ImageDecoder.decodeBitmap(
         ImageDecoder.createSource(c.contentResolver, uri)
     ) { d, info, _ ->
         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        val big = max(info.size.width, info.size.height)
-        if (big > 2048) d.setTargetSize(
-            info.size.width * 2048 / big, info.size.height * 2048 / big)
+        d.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+        val n = info.size.width.toFloat() * info.size.height
+        if (n > maxPixels) {
+            val k = sqrt(maxPixels / n)
+            d.setTargetSize((info.size.width * k).toInt(), (info.size.height * k).toInt())
+        }
     }
-    val src = raw.copy(Bitmap.Config.ARGB_8888, false)
+    return if (bmp.config == Bitmap.Config.ARGB_8888) bmp
+    else bmp.copy(Bitmap.Config.ARGB_8888, false)
+}
+
+fun analyse(c: Context, uri: Uri): Model {
+    val pre = decode(c, uri, 2_000_000)
     val mask = runCatching {
         val client = SubjectSegmentation.getClient(
             SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
         try {
-            Tasks.await(client.process(InputImage.fromBitmap(src, 0))).foregroundConfidenceMask
+            Tasks.await(client.process(InputImage.fromBitmap(pre, 0))).foregroundConfidenceMask
         } finally { client.close() }
     }.getOrNull()
-    return Prep(src, enhance(src), mask)
-}
 
-fun enhance(src: Bitmap): Bitmap {
-    val w = src.width; val h = src.height
-    val px = IntArray(w * h)
-    src.getPixels(px, 0, w, 0, 0, w, h)
-    val hist = IntArray(256)
-    var r = 0L; var g = 0L; var b = 0L
-    for (p in px) {
-        val cr = Color.red(p); val cg = Color.green(p); val cb = Color.blue(p)
-        r += cr; g += cg; b += cb
-        hist[(cr * 30 + cg * 59 + cb * 11) / 100]++
+    val k = 512f / max(pre.width, pre.height)
+    val w = max(1, (pre.width * k).toInt()); val h = max(1, (pre.height * k).toInt())
+    val raw = IntArray(w * h)
+    Bitmap.createScaledBitmap(pre, w, h, true).getPixels(raw, 0, w, 0, 0, w, h)
+    val guide = FloatArray(w * h) { lum(raw[it]) }
+    val p = FloatArray(w * h) {
+        if (mask == null) 1f else mask.get(
+            (it / w) * pre.height / h * pre.width + (it % w) * pre.width / w)
     }
-    fun percentile(f: Float): Int {
-        var sum = 0
-        for (i in 0..255) { sum += hist[i]; if (sum >= px.size * f) return i }
-        return 255
-    }
-    val lo = min(percentile(0.01f), 40)
-    val hi = max(percentile(0.99f), 210)
-    val n = px.size.toFloat()
-    val avg = (r + g + b) / (3f * n)
-    val gamma = if (percentile(0.5f) < 90) 0.85f else 1f
-    fun lut(mean: Float): IntArray {
-        val gain = (1f + (avg / max(mean, 1f) - 1f) * 0.4f).coerceIn(0.85f, 1.15f)
-        return IntArray(256) {
-            val v = ((it * gain - lo) / (hi - lo)).coerceIn(0f, 1f)
-            (v.pow(gamma) * 255).toInt()
+    val mi = box(guide, w, h, 6); val mp = box(p, w, h, 6)
+    val ii = box(FloatArray(w * h) { guide[it] * guide[it] }, w, h, 6)
+    val ip = box(FloatArray(w * h) { guide[it] * p[it] }, w, h, 6)
+    val a = FloatArray(w * h) { (ip[it] - mi[it] * mp[it]) / (ii[it] - mi[it] * mi[it] + 0.0004f) }
+    val b = FloatArray(w * h) { mp[it] - a[it] * mi[it] }
+
+    var focus = -1f
+    if (mask != null) for (y in h - 1 downTo 0) {
+        if ((0 until w).count { p[y * w + it] > 0.6f } > w / 50) {
+            focus = y.toFloat() / h
+            break
         }
     }
-    val lr = lut(r / n); val lg = lut(g / n); val lb = lut(b / n)
-    for (i in px.indices) {
-        val p = px[i]
-        val cr = lr[Color.red(p)]; val cg = lg[Color.green(p)]; val cb = lb[Color.blue(p)]
-        val l = (cr * 30 + cg * 59 + cb * 11) / 100
-        fun sat(v: Int) = (l + (v - l) * 1.1f).toInt().coerceIn(0, 255)
-        px[i] = Color.rgb(sat(cr), sat(cg), sat(cb))
-    }
-    return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    val sorted = guide.copyOf().also { it.sort() }
+    val lo = min(sorted[sorted.size / 100] * 255, 30f)
+    val hi = max(sorted[sorted.size * 99 / 100] * 255, 225f)
+    return Model(pre, w, h, box(a, w, h, 6), box(b, w, h, 6), raw, focus, lo, hi)
 }
 
-fun blur(src: Bitmap, s: Float): Bitmap {
-    val target = max(1, (src.width / (1 + s * 15)).toInt())
-    var b = src
-    while (b.width / 2 >= target)
-        b = Bitmap.createScaledBitmap(b, b.width / 2, max(1, b.height / 2), true)
-    b = Bitmap.createScaledBitmap(b, target, max(1, src.height * target / src.width), true)
-    while (b.width * 2 < src.width)
-        b = Bitmap.createScaledBitmap(b, b.width * 2, b.height * 2, true)
-    return Bitmap.createScaledBitmap(b, src.width, src.height, true)
+private fun background(m: Model, strength: Float): Array<FloatArray> {
+    val n = m.w * m.h
+    var weight = FloatArray(n) {
+        val fg = (m.a[it] * lum(m.raw[it]) + m.b[it]).coerceIn(0f, 1f)
+        (1 - fg) * (1 - fg) + 0.001f
+    }
+    var r = FloatArray(n) { Color.red(m.raw[it]) * weight[it] }
+    var g = FloatArray(n) { Color.green(m.raw[it]) * weight[it] }
+    var b = FloatArray(n) { Color.blue(m.raw[it]) * weight[it] }
+    val radius = 1 + (strength * 7).toInt()
+    repeat(3) {
+        r = box(r, m.w, m.h, radius); g = box(g, m.w, m.h, radius)
+        b = box(b, m.w, m.h, radius); weight = box(weight, m.w, m.h, radius)
+    }
+    for (i in 0 until n) { r[i] /= weight[i]; g[i] /= weight[i]; b[i] /= weight[i] }
+    return arrayOf(r, g, b)
 }
 
-fun compose(p: Prep, s: Float): Bitmap {
-    val mask = p.mask
-    if (mask == null || s == 0f) return p.after
-    val w = p.after.width; val h = p.after.height
-    val a = IntArray(w * h); val bg = IntArray(w * h)
-    p.after.getPixels(a, 0, w, 0, 0, w, h)
-    blur(p.after, s).getPixels(bg, 0, w, 0, 0, w, h)
-    for (i in a.indices) {
-        val m = mask.get(i)
-        fun mix(f: Int, k: Int) = (f * m + k * (1 - m)).toInt().coerceIn(0, 255)
-        a[i] = Color.rgb(
-            mix(Color.red(a[i]), Color.red(bg[i])),
-            mix(Color.green(a[i]), Color.green(bg[i])),
-            mix(Color.blue(a[i]), Color.blue(bg[i])))
+fun render(src: Bitmap, m: Model, strength: Float, glow: Float): Bitmap {
+    val w = src.width; val h = src.height
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val bg = if (strength > 0 && m.focus >= 0) background(m, strength) else null
+    val curve = FloatArray(256) {
+        val x = ((it - m.lo) / (m.hi - m.lo)).coerceIn(0f, 1f)
+        (x + 0.22f * (smooth(x) - x)) * 255
     }
-    return Bitmap.createBitmap(a, w, h, Bitmap.Config.ARGB_8888)
+    var top = 0
+    while (top < h) {
+        val rows = min(128, h - top)
+        val from = max(top - 1, 0); val to = min(top + rows + 1, h)
+        val input = IntArray(w * (to - from))
+        src.getPixels(input, 0, w, 0, from, w, to - from)
+        val result = IntArray(w * rows)
+        for (j in 0 until rows) {
+            val y = top + j
+            val ny = y.toFloat() / h
+            val d = ny - m.focus
+            val depth = if (d < 0) smooth(-d / 0.3f) else smooth(d / 0.3f) * 0.6f
+            val row = (y - from) * w
+            for (x in 0 until w) {
+                val i = row + x
+                val p = input[i]
+                val nx = x.toFloat() / w
+                val fg = smooth((sample(m.a, m.w, m.h, nx, ny) * lum(p) +
+                    sample(m.b, m.w, m.h, nx, ny) - 0.2f) / 0.6f)
+
+                val l = input[max(i - 1, row)]
+                val rt = input[min(i + 1, row + w - 1)]
+                val up = input[if (i >= w) i - w else i]
+                val dn = input[if (i + w < input.size) i + w else i]
+                val edge = lum(p) - (lum(l) + lum(rt) + lum(up) + lum(dn)) / 4
+                val sharp = if (abs(edge) > 0.012f) edge * 255 * (0.25f + 0.55f * fg) else 0f
+
+                var r = curve[(Color.red(p) + sharp).toInt().coerceIn(0, 255)] * 0.982f
+                var g = curve[(Color.green(p) + sharp).toInt().coerceIn(0, 255)]
+                var b = curve[(Color.blue(p) + sharp).toInt().coerceIn(0, 255)] * 1.018f
+
+                val cb = 128 - 0.169f * Color.red(p) - 0.331f * Color.green(p) + 0.5f * Color.blue(p)
+                val cr = 128 + 0.5f * Color.red(p) - 0.419f * Color.green(p) - 0.081f * Color.blue(p)
+                val skin = fg * smooth((15 - abs(cb - 105)) / 10f) *
+                    smooth((22 - abs(cr - 152)) / 10f)
+                val lift = skin * glow * 0.22f
+                r += (255 - r) * lift; g += (255 - g) * lift; b += (255 - b) * lift * 1.15f
+
+                val gray = r * 0.299f + g * 0.587f + b * 0.114f
+                val sat = 1.1f - skin * (0.14f + glow * 0.1f)
+                r = gray + (r - gray) * sat
+                g = gray + (g - gray) * sat
+                b = gray + (b - gray) * sat
+
+                if (bg != null) {
+                    val mix = (1 - fg) * depth
+                    if (mix > 0.01f) {
+                        fun far(c: Int) = curve[sample(bg[c], m.w, m.h, nx, ny)
+                            .toInt().coerceIn(0, 255)]
+                        r += (far(0) * 0.982f - r) * mix
+                        g += (far(1) - g) * mix
+                        b += (far(2) * 1.018f - b) * mix
+                    }
+                }
+                result[j * w + x] = Color.rgb(r.toInt().coerceIn(0, 255),
+                    g.toInt().coerceIn(0, 255), b.toInt().coerceIn(0, 255))
+            }
+        }
+        out.setPixels(result, 0, w, 0, top, w, rows)
+        top += rows
+    }
+    return out
 }
 
-fun save(c: Context, b: Bitmap): Boolean = runCatching {
-    val values = ContentValues().apply {
-        put("_display_name", "AutoEdit_${System.currentTimeMillis()}.jpg")
-        put("mime_type", "image/jpeg")
-        put("relative_path", "Pictures/AutoEdit")
+private fun saveFull(c: Context, uri: Uri, m: Model, blur: Float, glow: Float): Boolean {
+    var target: Uri? = null
+    return runCatching {
+        val done = render(decode(c, uri, 16_000_000), m, blur, glow)
+        val values = ContentValues().apply {
+            put("_display_name", "AutoEdit_${System.currentTimeMillis()}.jpg")
+            put("mime_type", "image/jpeg")
+            put("relative_path", "Pictures/AutoEdit")
+        }
+        target = c.contentResolver.insert(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+        c.contentResolver.openOutputStream(target!!)!!.use {
+            check(done.compress(Bitmap.CompressFormat.JPEG, 97, it))
+        }
+    }.onFailure { target?.let { c.contentResolver.delete(it, null, null) } }.isSuccess
+}
+
+@Composable
+fun EditScreen(item: Media, close: (Boolean) -> Unit) {
+    val d = LocalDensity.current
+    CompositionLocalProvider(
+        LocalDensity provides Density(d.density, minOf(d.fontScale, 1f))
+    ) { EditContent(item, close) }
+}
+
+@Composable
+private fun EditContent(item: Media, close: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var model by remember { mutableStateOf<Model?>(null) }
+    var result by remember { mutableStateOf<Bitmap?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var hold by remember { mutableStateOf(false) }
+    var blur by remember { mutableFloatStateOf(0.5f) }
+    var glow by remember { mutableFloatStateOf(0.4f) }
+    var values by remember { mutableStateOf(0.5f to 0.4f) }
+
+    BackHandler { if (!busy) close(false) }
+    LaunchedEffect(item.uri) {
+        model = withContext(Dispatchers.Default) {
+            runCatching { analyse(context, item.uri) }.getOrNull()
+        }
+        failed = model == null
     }
-    val uri = c.contentResolver.insert(
-        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
-    c.contentResolver.openOutputStream(uri)!!.use {
-        check(b.compress(Bitmap.CompressFormat.JPEG, 95, it))
+    LaunchedEffect(model, values) {
+        val m = model ?: return@LaunchedEffect
+        result = withContext(Dispatchers.Default) {
+            runCatching { render(m.preview, m, values.first, values.second) }.getOrNull()
+        }
     }
-}.isSuccess
+
+    Column(Modifier.fillMaxSize().background(C.Black)
+        .pointerInput(Unit) { detectTapGestures { } }
+        .statusBarsPadding().navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton({ close(false) }, enabled = !busy) { Text("Cancel", color = C.White) }
+            Text("✨ Auto Edit", color = C.White, fontSize = 16.sp)
+            Button({
+                val m = model ?: return@Button
+                busy = true
+                scope.launch {
+                    val ok = withContext(Dispatchers.Default) {
+                        saveFull(context, item.uri, m, values.first, values.second)
+                    }
+                    Toast.makeText(context, if (ok) "Save ho gayi" else "Save fail hua",
+                        Toast.LENGTH_SHORT).show()
+                    busy = false
+                    if (ok) close(true)
+                }
+            }, enabled = result != null && !busy) { Text("Save") }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+            detectTapGestures(onPress = { hold = true; tryAwaitRelease(); hold = false })
+        }, contentAlignment = Alignment.Center) {
+            val shown = if (hold) model?.preview else result
+            if (shown != null) Image(shown.asImageBitmap(), null, Modifier.fillMaxSize())
+            else if (failed) Text("Edit nahi ho paya", color = C.White)
+            if (busy || (shown == null && !failed)) CircularProgressIndicator()
+        }
+        Column(Modifier.padding(12.dp).clip(RoundedCornerShape(28.dp))
+            .background(C(0xFF1C1C1E)).padding(horizontal = 20.dp, vertical = 10.dp)) {
+            Text("Original dekhne ke liye photo dabakar rakho",
+                color = C.Gray, fontSize = 11.sp)
+            if (model != null && model!!.focus < 0) Text(
+                "Subject nahi mila, blur band hai", color = C.Yellow, fontSize = 12.sp)
+            Text("Background blur", color = C.White, fontSize = 13.sp)
+            Slider(blur, { blur = it }, enabled = !busy,
+                onValueChangeFinished = { values = blur to glow })
+            Text("Skin glow", color = C.White, fontSize = 13.sp)
+            Slider(glow, { glow = it }, enabled = !busy,
+                onValueChangeFinished = { values = blur to glow })
+        }
+    }
+}
