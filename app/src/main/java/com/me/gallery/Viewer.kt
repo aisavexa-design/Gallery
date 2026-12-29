@@ -5,10 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -27,12 +29,12 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.*
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.*
 import androidx.core.view.*
 import coil.compose.AsyncImage
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,12 +47,31 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
     val strip = rememberLazyListState()
     var bars by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
+    var slide by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<Uri?>(null) }
+    var turns by remember { mutableStateOf(emptyMap<Long, Int>()) }
     val current = media[pager.currentPage.coerceIn(0, media.lastIndex)]
     val trash = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { if (it.resultCode == Activity.RESULT_OK) onChanged() }
 
+    fun launch(i: Intent) {
+        runCatching { context.startActivity(i) }.onFailure {
+            Toast.makeText(context, "App nahi mila", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun send() = Intent(Intent.ACTION_SEND)
+        .setType(if (current.video) "video/*" else "image/*")
+        .putExtra(Intent.EXTRA_STREAM, current.uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    LaunchedEffect(slide) {
+        while (slide) {
+            delay(3000)
+            pager.animateScrollToPage((pager.currentPage + 1) % media.size)
+        }
+    }
     LaunchedEffect(pager.currentPage) {
         strip.animateScrollToItem((pager.currentPage - 3).coerceAtLeast(0))
     }
@@ -67,6 +88,9 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
             val m = media[page]
             var scale by remember { mutableFloatStateOf(1f) }
             var offset by remember { mutableStateOf(Offset.Zero) }
+            var img by remember { mutableStateOf(IntSize.Zero) }
+            val turn = turns[m.id] ?: 0
+            val angle by animateFloatAsState(turn * 90f, label = "rotate")
             LaunchedEffect(pager.settledPage) {
                 if (pager.settledPage != page) { scale = 1f; offset = Offset.Zero }
             }
@@ -83,7 +107,9 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                 }
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onTap = { bars = !bars },
+                        onTap = {
+                            if (slide) { slide = false; bars = true } else bars = !bars
+                        },
                         onDoubleTap = {
                             scale = if (scale > 1f) 1f else 2.5f
                             offset = Offset.Zero
@@ -107,8 +133,18 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                 }
             ) {
                 AsyncImage(m.uri, m.name, Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale; scaleY = scale
+                    var fit = 1f
+                    if (turn % 2 == 1 && img.width > 0 && img.height > 0) {
+                        val a = minOf(size.width / img.width, size.height / img.height)
+                        val b = minOf(size.width / img.height, size.height / img.width)
+                        fit = b / a
+                    }
+                    scaleX = scale * fit; scaleY = scale * fit
                     translationX = offset.x; translationY = offset.y
+                    rotationZ = angle
+                }, onSuccess = {
+                    img = IntSize(it.result.drawable.intrinsicWidth,
+                        it.result.drawable.intrinsicHeight)
                 })
                 if (m.video) Btn(Icons.Default.PlayArrow, Modifier.align(Alignment.Center)) {
                     playing = m.uri
@@ -120,10 +156,50 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
             enter = fadeIn() + slideInVertically { -it },
             exit = fadeOut() + slideOutVertically { -it }
         ) {
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                Btn(Icons.AutoMirrored.Filled.ArrowBack, onClick = close)
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Btn(Icons.AutoMirrored.Filled.ArrowBack, onClick = close)
+                    Row(Modifier.clip(CircleShape).background(glass)) {
+                        IconButton({ slide = true; bars = false }) {
+                            Icon(Icons.Default.Slideshow, "Slideshow", tint = Color.White)
+                        }
+                        IconButton({
+                            launch(send().setPackage(
+                                "com.google.android.googlequicksearchbox"))
+                        }) { Icon(Icons.Default.Visibility, "Lens", tint = Color.White) }
+                        IconButton({
+                            turns = turns + (current.id to (turns[current.id] ?: 0) + 1)
+                        }) { Icon(Icons.Default.ScreenRotation, "Rotate", tint = Color.White) }
+                        Box {
+                            IconButton({ more = true }) {
+                                Icon(Icons.Default.MoreVert, "More", tint = Color.White)
+                            }
+                            DropdownMenu(more, { more = false }) {
+                                if (!current.video) DropdownMenuItem(
+                                    { Text("Wallpaper lagao") }, {
+                                        more = false
+                                        launch(Intent(Intent.ACTION_ATTACH_DATA)
+                                            .setDataAndType(current.uri, "image/*")
+                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                    })
+                                DropdownMenuItem({ Text("Open with") }, {
+                                    more = false
+                                    launch(Intent.createChooser(Intent(Intent.ACTION_VIEW)
+                                        .setDataAndType(current.uri,
+                                            if (current.video) "video/*" else "image/*")
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                        "Open with"))
+                                })
+                                DropdownMenuItem({ Text("Details") }, {
+                                    more = false; info = true
+                                })
+                            }
+                        }
+                    }
+                }
                 AutoEditButton(current)
             }
         }
@@ -152,13 +228,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                     }
                     Btn(Icons.Default.Info) { info = true }
                     Btn(Icons.Default.Share) {
-                        runCatching {
-                            context.startActivity(Intent.createChooser(
-                                Intent(Intent.ACTION_SEND)
-                                    .setType(if (current.video) "video/*" else "image/*")
-                                    .putExtra(Intent.EXTRA_STREAM, current.uri)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share"))
-                        }
+                        launch(Intent.createChooser(send(), "Share"))
                     }
                     Btn(Icons.Default.Delete) {
                         runCatching {
