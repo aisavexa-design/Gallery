@@ -162,7 +162,8 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                                     e.calculatePan()
                                 offset = limit(moved, scale, size)
                                 if (fingers > 1) bars = false
-                                e.changes.forEach { if (it.positionChanged()) it.consume() }
+                                if (fingers > 1 || e.calculatePan().getDistance() > 3f)
+                                    e.changes.forEach { if (it.positionChanged()) it.consume() }
                             } else if (fingers == 1 && !zoomed) {
                                 drag += e.calculatePan()
                                 if (kotlin.math.abs(drag.y) > viewConfiguration.touchSlop &&
@@ -201,9 +202,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                             .size(4096, 4096).crossfade(false).build(),
                         null, Modifier.fillMaxSize())
                 }
-                if (m.video) Btn(Icons.Default.PlayArrow, Modifier.align(Alignment.Center)) {
-                    playing = m.uri
-                }
+                                if (m.video) InlineVideo(m, pager.settledPage == page, bars)
             }
         }
 
@@ -229,8 +228,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                         Act(Icons.Outlined.ScreenRotation, ink) {
                             turns = turns + (current.id to (turns[current.id] ?: 0) + 1)
                         }
-                        Act(if (light) Icons.Outlined.DarkMode
-                            else Icons.Outlined.LightMode, ink) { light = !light }
+                        
                         Box {
                             Act(Icons.Default.MoreVert, ink) { more = true }
                             DropdownMenu(more, { more = false }) {
