@@ -45,8 +45,9 @@ fun Modifier.liquid(haze: HazeState, shape: Shape = CircleShape): Modifier = com
 @OptIn(ExperimentalHazeApi::class)
 @Composable
 fun EdgeFade(haze: HazeState, top: Boolean, modifier: Modifier) {
-    val shade = remember(top) {
-        val c = listOf(Color(0xCC000000), Color.Transparent)
+    val base = paper
+    val shade = remember(top, base) {
+        val c = listOf(base.copy(alpha = 0.8f), base.copy(alpha = 0f))
         Brush.verticalGradient(if (top) c else c.reversed())
     }
     val fadeMask = remember(top) {
@@ -55,7 +56,7 @@ fun EdgeFade(haze: HazeState, top: Boolean, modifier: Modifier) {
     }
     Box(modifier.fillMaxWidth().height(if (top) 90.dp else 96.dp)
         .hazeEffect(haze, HazeStyle(
-            backgroundColor = Color.Black,
+            backgroundColor = base,
             tint = HazeTint(Color.Transparent),
             blurRadius = 12.dp,
             noiseFactor = 0f)) {
