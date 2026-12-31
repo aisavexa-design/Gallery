@@ -2,7 +2,6 @@ package com.me.gallery
 
 import android.app.Activity
 import android.content.Intent
-import android.net.Uri
 import android.provider.MediaStore
 import android.text.format.Formatter
 import android.widget.Toast
@@ -37,9 +36,10 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.abs
 import kotlinx.coroutines.*
 
-var light by mutableStateOf(false)
+private val bar = Color(0xFF1F1F22)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,12 +54,8 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
     var info by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var slide by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf<Uri?>(null) }
     var turns by remember { mutableStateOf(emptyMap<Long, Int>()) }
     val current = media[pager.currentPage.coerceIn(0, media.lastIndex)]
-    val bg by animateColorAsState(if (light) Color.White else Color.Black, label = "bg")
-    val pill = if (light) Color(0xFFEDEDF0) else Color(0xFF1F1F22)
-    val ink = if (light) Color.Black else Color.White
     val trash = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { if (it.resultCode == Activity.RESULT_OK) onChanged() }
@@ -69,6 +65,9 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
             Toast.makeText(context, "App nahi mila", Toast.LENGTH_SHORT).show()
         }
     }
+    fun typed(action: String) = Intent(action)
+        .setDataAndType(current.uri, if (current.video) "video/*" else "image/*")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     fun send() = Intent(Intent.ACTION_SEND)
         .setType(if (current.video) "video/*" else "image/*")
         .putExtra(Intent.EXTRA_STREAM, current.uri)
@@ -83,19 +82,19 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
     LaunchedEffect(pager.currentPage) {
         strip.animateScrollToItem((pager.currentPage - 3).coerceAtLeast(0))
     }
-    DisposableEffect(bars, light) {
+    DisposableEffect(bars) {
         val window = (view.context as Activity).window
         val c = WindowCompat.getInsetsController(window, view)
-        c.isAppearanceLightStatusBars = light
+        c.isAppearanceLightStatusBars = false
         if (bars) c.show(WindowInsetsCompat.Type.systemBars())
         else c.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
-            c.isAppearanceLightStatusBars = false
+            c.isAppearanceLightStatusBars = !dark
             c.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
-    Box(Modifier.fillMaxSize().background(bg)) {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, key = { media[it].id }) { page ->
             val m = media[page]
             var scale by remember { mutableFloatStateOf(1f) }
@@ -146,34 +145,37 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                 .pointerInput(m.id) {
                     awaitEachGesture {
                         awaitFirstDown(false)
-                        job?.cancel()
                         var zoomed = false
                         var drag = Offset.Zero
                         do {
                             val e = awaitPointerEvent()
                             val fingers = e.changes.count { it.pressed }
                             if (fingers > 1 || (fingers == 1 && scale > 1.01f)) {
-                                zoomed = true
-                                val old = scale
-                                scale = (old * e.calculateZoom()).coerceIn(0.7f, 8f)
-                                val c = e.calculateCentroid() -
-                                    Offset(size.width / 2f, size.height / 2f)
-                                val moved = c - (c - offset) * (scale / old) +
-                                    e.calculatePan()
-                                offset = limit(moved, scale, size)
-                                if (fingers > 1) bars = false
-                                if (fingers > 1 || e.calculatePan().getDistance() > 3f)
-                                    e.changes.forEach { if (it.positionChanged()) it.consume() }
+                                val pan = e.calculatePan()
+                                if (fingers > 1 || pan.getDistance() > 3f) {
+                                    job?.cancel()
+                                    zoomed = true
+                                    val old = scale
+                                    scale = (old * e.calculateZoom()).coerceIn(0.7f, 8f)
+                                    val c = e.calculateCentroid() -
+                                        Offset(size.width / 2f, size.height / 2f)
+                                    offset = limit(c - (c - offset) * (scale / old) + pan,
+                                        scale, size)
+                                    if (fingers > 1) bars = false
+                                    e.changes.forEach {
+                                        if (it.positionChanged()) it.consume()
+                                    }
+                                }
                             } else if (fingers == 1 && !zoomed) {
                                 drag += e.calculatePan()
-                                if (kotlin.math.abs(drag.y) > viewConfiguration.touchSlop &&
-                                    kotlin.math.abs(drag.y) > kotlin.math.abs(drag.x) * 1.5f
+                                if (abs(drag.y) > viewConfiguration.touchSlop &&
+                                    abs(drag.y) > abs(drag.x) * 1.5f
                                 ) e.changes.forEach { it.consume() }
                             }
                         } while (e.changes.any { it.pressed })
                         if (scale < 1.05f) {
                             if (zoomed) animateTo(1f, Offset.Zero)
-                            else if (kotlin.math.abs(drag.y) > kotlin.math.abs(drag.x) * 1.5f) {
+                            else if (abs(drag.y) > abs(drag.x) * 1.5f) {
                                 if (drag.y < -150f) info = true
                                 else if (drag.y > 250f) close()
                             }
@@ -181,7 +183,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                     }
                 }
             ) {
-                Box(Modifier.fillMaxSize().graphicsLayer {
+                Box(Modifier.fillMaxSize().immersive(bars).graphicsLayer {
                     var fit = 1f
                     if (turn % 2 == 1 && img.width > 0 && img.height > 0) {
                         val a = minOf(size.width / img.width, size.height / img.height)
@@ -202,7 +204,7 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                             .size(4096, 4096).crossfade(false).build(),
                         null, Modifier.fillMaxSize())
                 }
-                                if (m.video) InlineVideo(m, pager.settledPage == page, bars)
+                if (m.video) InlineVideo(m, pager.settledPage == page, bars)
             }
         }
 
@@ -212,31 +214,25 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
         ) {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp),
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween) {
-                    Btn(Icons.AutoMirrored.Filled.ArrowBack, pill = pill, ink = ink,
-                        onClick = close)
-                    Row(Modifier.clip(CircleShape).background(pill)) {
-                        Act(Icons.Outlined.SlowMotionVideo, ink) {
-                            slide = true; bars = false
-                        }
-                        Act(Icons.Outlined.Visibility, ink) {
+                    Btn(Icons.AutoMirrored.Filled.ArrowBack, onClick = close)
+                    Row(Modifier.clip(CircleShape).background(bar)) {
+                        Act(Icons.Outlined.SlowMotionVideo) { slide = true; bars = false }
+                        Act(Icons.Outlined.Visibility) {
                             launch(send().setPackage(
                                 "com.google.android.googlequicksearchbox"))
                         }
-                        Act(Icons.Outlined.ScreenRotation, ink) {
+                        Act(Icons.Outlined.ScreenRotation) {
                             turns = turns + (current.id to (turns[current.id] ?: 0) + 1)
                         }
-                        
                         Box {
-                            Act(Icons.Default.MoreVert, ink) { more = true }
+                            Act(Icons.Default.MoreVert) { more = true }
                             DropdownMenu(more, { more = false }) {
                                 DropdownMenuItem({ Text("Wallpaper lagao") }, {
                                     more = false
-                                    launch(Intent(Intent.ACTION_ATTACH_DATA)
-                                        .setDataAndType(current.uri, "image/*")
-                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                    launch(typed(Intent.ACTION_ATTACH_DATA))
                                 })
                                 DropdownMenuItem({ Text("Details") }, {
                                     more = false; info = true
@@ -245,7 +241,10 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                         }
                     }
                 }
-                AutoEditButton(current)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RemasterButton(current)
+                    AutoEditButton(current)
+                }
             }
         }
 
@@ -266,23 +265,20 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                     }
                 }
                 Row(Modifier.padding(12.dp).fillMaxWidth(0.86f).clip(CircleShape)
-                    .background(pill).padding(vertical = 4.dp),
+                    .background(bar).padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly) {
                     Act(if (current.id.toString() in Favs.ids) Icons.Default.Favorite
-                        else Icons.Default.FavoriteBorder, ink) {
+                        else Icons.Default.FavoriteBorder) {
                         Favs.toggle(context, current.id)
                     }
-                    Act(Icons.Outlined.Edit, ink) {
-                        launch(Intent.createChooser(Intent(Intent.ACTION_EDIT)
-                            .setDataAndType(current.uri,
-                                if (current.video) "video/*" else "image/*")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Edit"))
+                    Act(Icons.Outlined.Edit) {
+                        launch(Intent.createChooser(typed(Intent.ACTION_EDIT), "Edit"))
                     }
-                    Act(Icons.Outlined.Info, ink) { info = true }
-                    Act(Icons.Outlined.Share, ink) {
+                    Act(Icons.Outlined.Info) { info = true }
+                    Act(Icons.Outlined.Share) {
                         launch(Intent.createChooser(send(), "Share"))
                     }
-                    Act(Icons.Outlined.Delete, ink) {
+                    Act(Icons.Outlined.Delete) {
                         runCatching {
                             val req = MediaStore.createTrashRequest(
                                 context.contentResolver, listOf(current.uri), true)
@@ -303,21 +299,17 @@ fun Viewer(media: List<Media>, start: Int, onChanged: () -> Unit, close: () -> U
                     "  |  ${current.w} x ${current.h}")
             }
         }
-        playing?.let { VideoDialog(it) { playing = null } }
     }
 }
 
 @Composable
-private fun Act(icon: ImageVector, ink: Color, onClick: () -> Unit) {
-    IconButton(onClick) { Icon(icon, null, tint = ink) }
+private fun Act(icon: ImageVector, onClick: () -> Unit) {
+    IconButton(onClick) { Icon(icon, null, tint = Color.White) }
 }
 
 @Composable
-fun Btn(
-    icon: ImageVector, modifier: Modifier = Modifier,
-    pill: Color = glass, ink: Color = Color.White, onClick: () -> Unit
-) {
-    IconButton(onClick, modifier.clip(CircleShape).background(pill)) {
-        Icon(icon, null, tint = ink)
+fun Btn(icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    IconButton(onClick, modifier.clip(CircleShape).background(bar)) {
+        Icon(icon, null, tint = Color.White)
     }
 }
