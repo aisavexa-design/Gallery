@@ -47,5 +47,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("dev.chrisbanes.haze:haze:1.3.1")
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
 }
