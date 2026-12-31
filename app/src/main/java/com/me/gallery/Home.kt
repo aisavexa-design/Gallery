@@ -45,9 +45,12 @@ fun label(time: Long, cols: Int): String {
 @Composable
 fun Home(media: List<Media>, open: (Int) -> Unit) {
     val d = LocalDensity.current
-    CompositionLocalProvider(
-        LocalDensity provides Density(d.density, minOf(d.fontScale, 1f))
-    ) { HomeContent(media, open) }
+    ThemeSync()
+    MaterialTheme(if (dark) darkColorScheme() else lightColorScheme()) {
+        CompositionLocalProvider(
+            LocalDensity provides Density(d.density, minOf(d.fontScale, 1f))
+        ) { HomeContent(media, open) }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -105,8 +108,8 @@ private fun HomeContent(media: List<Media>, open: (Int) -> Unit) {
         else tab = 0
     }
 
-         Box(Modifier.fillMaxSize().hidePillsOnScroll()) {
-        Box(Modifier.fillMaxSize().hazeSource(haze).background(Color.Black)
+    Box(Modifier.fillMaxSize().hidePillsOnScroll()) {
+        Box(Modifier.fillMaxSize().hazeSource(haze).background(paper)
             .graphicsLayer {
                 alpha = enter.value.coerceIn(0f, 1f)
                 translationY = (1f - enter.value) * 120f
@@ -146,7 +149,7 @@ private fun HomeContent(media: List<Media>, open: (Int) -> Unit) {
                         tab == 3 -> filter
                         else -> "Pictures"
                     }
-                    Text(title, fontSize = 28.sp, color = Color.White,
+                    Text(title, fontSize = 28.sp, color = ink,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().graphicsLayer {
                             alpha = if (state.firstVisibleItemIndex > 0) 0f
@@ -181,7 +184,7 @@ private fun HomeContent(media: List<Media>, open: (Int) -> Unit) {
                                 modifier = Modifier.clip(CircleShape)
                                     .background(Color(0xFF3B82F6)).padding(horizontal = 4.dp))
                         }
-                    } else Text(row as String, color = Color.White, fontSize = 15.sp,
+                    } else Text(row as String, color = ink, fontSize = 15.sp,
                         modifier = Modifier.padding(12.dp, 14.dp, 12.dp, 10.dp))
                 }
             } else if (tab == 1) LazyVerticalGrid(
@@ -196,15 +199,18 @@ private fun HomeContent(media: List<Media>, open: (Int) -> Unit) {
                         Thumb(list.first(), 320,
                             Modifier.aspectRatio(0.8f).clip(RoundedCornerShape(20.dp)))
                         Text(path.trimEnd('/').substringAfterLast('/'),
-                            color = Color.White, fontSize = 14.sp, maxLines = 1)
+                            color = ink, fontSize = 14.sp, maxLines = 1)
                         Text("${list.size}", color = Color.Gray, fontSize = 12.sp)
                     }
                 }
             } else Collections(media) { open(media.indexOf(it)) }
         }
 
-        EdgeFade(haze, true, Modifier.align(Alignment.TopCenter))
-        EdgeFade(haze, false, Modifier.align(Alignment.BottomCenter))
+        if (dark) {
+            EdgeFade(haze, true, Modifier.align(Alignment.TopCenter))
+            EdgeFade(haze, false, Modifier.align(Alignment.BottomCenter))
+        } else Box(Modifier.fillMaxWidth().background(paper.copy(alpha = 0.9f))
+            .statusBarsPadding())
 
         Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -233,6 +239,9 @@ private fun HomeContent(media: List<Media>, open: (Int) -> Unit) {
                         Icon(Icons.Default.MoreVert, "More", tint = Color.White)
                     }
                     DropdownMenu(more, { more = false }) {
+                        DropdownMenuItem(
+                            { Text(if (dark) "Dark mode: On" else "Dark mode: Off") },
+                            { toggleDark(context); more = false })
                         DropdownMenuItem({ Text("Select all") }, {
                             selected = shown.map { it.uri }.toSet(); more = false
                         })
@@ -288,7 +297,7 @@ private fun HomeContent(media: List<Media>, open: (Int) -> Unit) {
             }
         }
         if (bin) Box(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
-            RecycleBin { bin = false }
+            MaterialTheme(darkColorScheme()) { RecycleBin { bin = false } }
         }
     }
 }
