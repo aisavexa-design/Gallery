@@ -110,7 +110,7 @@ fun App() {
         }
         BackHandler(show) { show = false }
         remastering?.let { item ->
-            RemasterScreen(item) { saved -> remastering = null; if (saved) tick++ }
+            AiRemaster(item) { saved -> remastering = null; if (saved) tick++ }
         }
         editing?.let { item ->
             EditScreen(item) { saved -> editing = null; if (saved) tick++ }
