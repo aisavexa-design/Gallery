@@ -67,7 +67,10 @@ class MainActivity : ComponentActivity() {
         Coil.setImageLoader(ImageLoader.Builder(this)
             .components { add(VideoFrameDecoder.Factory()) }
             .crossfade(true).build())
-        setContent { MaterialTheme(darkColorScheme()) { App() } }
+                setContent {
+            MaterialTheme(darkColorScheme(),
+                shapes = Shapes(extraSmall = Shapes().extraLarge)) { App() }
+                }
     }
 }
 
