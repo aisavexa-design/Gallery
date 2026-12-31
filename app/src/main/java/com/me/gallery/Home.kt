@@ -105,7 +105,7 @@ private fun HomeContent(media: List<Media>, open: (Int) -> Unit) {
         else tab = 0
     }
 
-    Box(Modifier.fillMaxSize()) {
+         Box(Modifier.fillMaxSize().hidePillsOnScroll()) {
         Box(Modifier.fillMaxSize().hazeSource(haze).background(Color.Black)
             .graphicsLayer {
                 alpha = enter.value.coerceIn(0f, 1f)
