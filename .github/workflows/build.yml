@@ -12,6 +12,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Download AI model
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL -o app/src/main/assets/sr.tflite https://huggingface.co/qualcomm/Real-ESRGAN-General-x4v3/resolve/a6187b71ae917c51ec0c957eae66ff0bdac92508/Real-ESRGAN-General-x4v3.tflite
       - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
         with:
