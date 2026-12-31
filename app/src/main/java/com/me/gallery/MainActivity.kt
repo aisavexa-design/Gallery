@@ -67,10 +67,10 @@ class MainActivity : ComponentActivity() {
         Coil.setImageLoader(ImageLoader.Builder(this)
             .components { add(VideoFrameDecoder.Factory()) }
             .crossfade(true).build())
-                setContent {
+        setContent {
             MaterialTheme(darkColorScheme(),
                 shapes = Shapes(extraSmall = Shapes().extraLarge)) { App() }
-                }
+        }
     }
 }
 
@@ -109,6 +109,9 @@ fun App() {
             Viewer(media, index, onChanged = { tick++ }) { show = false }
         }
         BackHandler(show) { show = false }
+        remastering?.let { item ->
+            RemasterScreen(item) { saved -> remastering = null; if (saved) tick++ }
+        }
         editing?.let { item ->
             EditScreen(item) { saved -> editing = null; if (saved) tick++ }
         }
