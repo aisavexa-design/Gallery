@@ -206,11 +206,8 @@ private fun HomeContent(media: List<Media>, open: (Int) -> Unit) {
             } else Collections(media) { open(media.indexOf(it)) }
         }
 
-        if (dark) {
-            EdgeFade(haze, true, Modifier.align(Alignment.TopCenter))
-            EdgeFade(haze, false, Modifier.align(Alignment.BottomCenter))
-        } else Box(Modifier.fillMaxWidth().background(paper.copy(alpha = 0.9f))
-            .statusBarsPadding())
+                EdgeFade(haze, true, Modifier.align(Alignment.TopCenter))
+        EdgeFade(haze, false, Modifier.align(Alignment.BottomCenter))
 
         Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
